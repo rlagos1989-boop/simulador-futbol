@@ -1137,14 +1137,14 @@ if (
   )
 
 # ==============================================================================
-# MÓDULO FINAL: DETECTOR DE PARTIDOS TRAMPA, FILTRO PARLAY Y ARMADOR (2-5)
+# MÓDULO FINAL: PROBABILIDAD AUTOMÁTICA, ANÁLISIS DEL PARLAY Y MEJORES OPCIONES
 # ==============================================================================
 
 if "parlay_picks" not in st.session_state:
   st.session_state.parlay_picks = []
 
 
-def _px_evaluar_partido(eq_l, eq_v, datos_eq):
+def _px_evaluar_opciones(eq_l, eq_v, datos_eq):
   ml = datos_eq[eq_l]
   mv = datos_eq[eq_v]
 
@@ -1158,7 +1158,6 @@ def _px_evaluar_partido(eq_l, eq_v, datos_eq):
   cor_v = float(mv.get("corners", 5.0))
   tar_v = float(mv.get("tarjetas", 2.2))
 
-  # Momento/Inercia base (0-100) + ajuste localía/visita
   iner_l = float(
       np.clip(
           np.clip((gf_l / 2.8) * 30.0, 0.0, 30.0)
@@ -1186,95 +1185,66 @@ def _px_evaluar_partido(eq_l, eq_v, datos_eq):
   vis_ef = round(float(np.clip(iner_v * 0.94, 10.0, 97.0)), 1)
   dif_iner = round(casa_ef - vis_ef, 1)
 
-  # Simulación 10,000 corridas ponderada por inercia
   lam_l = max(
       0.2, ((gf_l + gc_v) / 2.0) * float(np.clip(1.0 + dif_iner * 0.004, 0.75, 1.35))
   )
   lam_v = max(
       0.2, ((gf_v + gc_l) / 2.0) * float(np.clip(1.0 - dif_iner * 0.004, 0.75, 1.35))
   )
+
   gl = np.random.poisson(lam_l, 10000)
   gv = np.random.poisson(lam_v, 10000)
   gt = gl + gv
 
-  p_l = float(np.mean(gl > gv) * 100.0)
-  p_e = float(np.mean(gl == gv) * 100.0)
-  p_v = float(np.mean(gl < gv) * 100.0)
-  p_o25 = float(np.mean(gt > 2.5) * 100.0)
-  p_o15 = float(np.mean(gt > 1.5) * 100.0)
-  p_btts = float(np.mean((gl > 0) & (gv > 0)) * 100.0)
+  p_l = round(float(np.mean(gl > gv) * 100.0), 1)
+  p_e = round(float(np.mean(gl == gv) * 100.0), 1)
+  p_v = round(float(np.mean(gl < gv) * 100.0), 1)
+  p_1x = round(min(97.0, p_l + p_e), 1)
+  p_x2 = round(min(97.0, p_v + p_e), 1)
+  p_o25 = round(float(np.mean(gt > 2.5) * 100.0), 1)
+  p_o15 = round(float(np.mean(gt > 1.5) * 100.0), 1)
+  p_btts = round(float(np.mean((gl > 0) & (gv > 0)) * 100.0), 1)
 
-  # Clasificación: APTO PARLAY / ALTERNATIVO / PARTIDO TRAMPA
+  opciones = [
+      {"Selección": f"Gana {eq_l}", "Prob. Estimada (%)": p_l, "Mercado": "Ganador (1X2)"},
+      {"Selección": f"Gana {eq_v}", "Prob. Estimada (%)": p_v, "Mercado": "Ganador (1X2)"},
+      {"Selección": f"{eq_l} Doble Oportunidad (1X)", "Prob. Estimada (%)": p_1x, "Mercado": "Doble Oportunidad"},
+      {"Selección": f"{eq_v} Doble Oportunidad (X2)", "Prob. Estimada (%)": p_x2, "Mercado": "Doble Oportunidad"},
+      {"Selección": "Over 2.5 Goles", "Prob. Estimada (%)": p_o25, "Mercado": "Goles"},
+      {"Selección": "Over 1.5 Goles", "Prob. Estimada (%)": p_o15, "Mercado": "Goles"},
+      {"Selección": "Ambos Anotan", "Prob. Estimada (%)": p_btts, "Mercado": "Goles"},
+  ]
+  ordenadas = sorted(opciones, key=lambda x: x["Prob. Estimada (%)"], reverse=True)
+
   if dif_iner >= 12.0 and p_l >= 55.0:
-    estado = "🟢 APTO PARA PARLAY"
-    pick = f"Gana {eq_l}"
-    prob_pick = p_l
-    motivo = (
-        f"Ventaja clara de inercia (+{dif_iner} pts) y {p_l:.1f}% de victoria"
-        " en casa."
-    )
+    etiqueta = "🟢 APTO PARA PARLAY"
   elif dif_iner <= -12.0 and p_v >= 52.0:
-    estado = "🟢 APTO PARA PARLAY"
-    pick = f"Gana {eq_v}"
-    prob_pick = p_v
-    motivo = (
-        f"Inercia visitante superior ({dif_iner} pts) y {p_v:.1f}% de"
-        " victoria fuera."
-    )
-  elif p_o25 >= 60.0 and abs(dif_iner) < 14.0:
-    estado = "🟡 MERCADO ALTERNATIVO"
-    pick = "Over 2.5 Goles"
-    prob_pick = p_o25
-    motivo = (
-        f"Duelo abierto con {p_o25:.1f}% en Over 2.5; más seguro que un"
-        " ganador seco."
-    )
-  elif p_btts >= 62.0 and abs(dif_iner) < 12.0:
-    estado = "🟡 MERCADO ALTERNATIVO"
-    pick = "Ambos Anotan (BTTS)"
-    prob_pick = p_btts
-    motivo = (
-        f"Ambos equipos muestran capacidad ofensiva ({p_btts:.1f}% BTTS) en un"
-        " cruce parejo."
-    )
-  elif abs(dif_iner) < 8.0 or p_e >= 27.5:
-    estado = "🔴 PARTIDO TRAMPA"
-    pick = "Descartar del Parlay"
-    prob_pick = max(p_l + p_e, p_v + p_e)
-    motivo = (
-        f"Diferencia corta ({dif_iner:+.1f} pts) y empate latente"
-        f" ({p_e:.1f}%): alto riesgo de tumbar el boleto."
-    )
+    etiqueta = "🟢 APTO PARA PARLAY"
+  elif abs(dif_iner) < 8.0 and p_e >= 27.5:
+    etiqueta = "🔴 PARTIDO TRAMPA (CUIDADO)"
   else:
-    if p_l >= p_v:
-      estado = "🟡 MERCADO ALTERNATIVO"
-      pick = f"{eq_l} Doble Oportunidad (1X)"
-      prob_pick = min(95.0, p_l + p_e)
-      motivo = (
-          f"Local con {p_l + p_e:.1f}% en 1X; conviene cubrir el empate en"
-          " parlay."
-      )
-    else:
-      estado = "🟡 MERCADO ALTERNATIVO"
-      pick = f"{eq_v} Doble Oportunidad (X2)"
-      prob_pick = min(95.0, p_v + p_e)
-      motivo = (
-          f"Visita con {p_v + p_e:.1f}% en X2; mejor proteger ante un posible"
-          " empate."
-      )
+    etiqueta = "🟡 MERCADO ALTERNATIVO"
 
   return {
       "partido": f"{eq_l} vs. {eq_v}",
-      "estado": estado,
-      "pick": pick,
-      "prob_pick": round(prob_pick, 1),
-      "motivo": motivo,
+      "etiqueta": etiqueta,
       "dif_iner": dif_iner,
-      "p_l": round(p_l, 1),
-      "p_e": round(p_e, 1),
-      "p_v": round(p_v, 1),
-      "p_o25": round(p_o25, 1),
+      "p_e": p_e,
+      "ordenadas": ordenadas,
+      "mejores": ordenadas[:3],
   }
+
+
+def _px_sumar_al_parlay(partido, etiqueta, seleccion, prob_est):
+  if len(st.session_state.parlay_picks) >= 5:
+    st.warning("Máximo 5 selecciones por parlay.")
+    return
+  st.session_state.parlay_picks.append({
+      "Partido": partido,
+      "Filtro": etiqueta,
+      "Selección": seleccion,
+      "Prob. Estimada (%)": float(prob_est),
+  })
 
 
 if (
@@ -1284,78 +1254,98 @@ if (
     and "eq_vis" in locals()
 ):
   st.divider()
-  st.markdown("## 🛡️ Filtro Anti-Trampa y Armador de Parlay (2 a 5 Equipos)")
+  st.markdown("## 🎯 Probabilidad Automática, Mejores Opciones y Análisis de Parlay")
 
-  _eval = _px_evaluar_partido(eq_loc, eq_vis, datos_equipos)
+  _res = _px_evaluar_opciones(eq_loc, eq_vis, datos_equipos)
+  st.caption(
+      f"**{_res['partido']}** | Estado: **{_res['etiqueta']}** | Diferencial"
+      f" Inercia: **{_res['dif_iner']:+.1f} pts** | Prob. Empate:"
+      f" **{_res['p_e']}%**"
+  )
 
-  if "APTO" in _eval["estado"]:
-    st.success(
-        f"{_eval['estado']} — **{_eval['partido']}** -> Sugerencia:"
-        f" **{_eval['pick']}** ({_eval['prob_pick']}%) | {_eval['motivo']}"
-    )
-  elif "TRAMPA" in _eval["estado"]:
-    st.error(
-        f"{_eval['estado']} — **{_eval['partido']}** -> {_eval['motivo']}"
-    )
-  else:
-    st.warning(
-        f"{_eval['estado']} — **{_eval['partido']}** -> Sugerencia:"
-        f" **{_eval['pick']}** ({_eval['prob_pick']}%) | {_eval['motivo']}"
-    )
-
-  _b1, _b2, _b3 = st.columns([2, 1, 1])
-  with _b1:
-    _pick_manual = st.text_input(
-        "Selección para el parlay:",
-        value=_eval["pick"],
-        key="px_pick_input",
-    )
-    _prob_manual = st.number_input(
-        "Probabilidad estimada (%):",
-        min_value=10.0,
-        max_value=99.0,
-        value=float(_eval["prob_pick"]),
-        step=0.5,
-        key="px_prob_input",
-    )
-  with _b2:
-    st.write("")
-    st.write("")
-    if st.button("➕ Agregar al Parlay", key="px_btn_add"):
-      if len(st.session_state.parlay_picks) >= 5:
-        st.warning("Máximo 5 selecciones en el parlay.")
-      else:
-        st.session_state.parlay_picks.append({
-            "Partido": _eval["partido"],
-            "Estado": _eval["estado"],
-            "Selección": _pick_manual,
-            "Prob (%)": round(float(_prob_manual), 1),
-        })
+  # --- MEJORES OPCIONES DEL PARTIDO ACTUAL (SOLO PROBABILIDAD CALCULADA) ---
+  st.markdown("### ⭐ Mejores opciones para este partido (ordenadas por probabilidad estimada)")
+  _m_cols = st.columns(3)
+  for i, op in enumerate(_res["mejores"]):
+    with _m_cols[i]:
+      st.metric(label=op["Selección"], value=f"{op['Prob. Estimada (%)']}%")
+      if st.button(
+          f"Agregar ({op['Prob. Estimada (%)']}%)",
+          key=f"best_pick_{eq_loc}_{eq_vis}_{i}",
+          use_container_width=True,
+      ):
+        _px_sumar_al_parlay(
+            _res["partido"], _res["etiqueta"], op["Selección"], op["Prob. Estimada (%)"]
+        )
         st.rerun()
-  with _b3:
-    st.write("")
-    st.write("")
-    if st.button("🗑️ Limpiar Parlay", key="px_btn_clear"):
+
+  with st.expander("📋 Ver todas las probabilidades del partido", expanded=False):
+    _all_cols = st.columns(4)
+    for j, op_all in enumerate(_res["ordenadas"]):
+      with _all_cols[j % 4]:
+        st.write(f"**{op_all['Selección']}**: {op_all['Prob. Estimada (%)']}%")
+        if st.button(
+            f"+ Meter ({op_all['Prob. Estimada (%)']}%)",
+            key=f"all_pick_{eq_loc}_{eq_vis}_{j}",
+            use_container_width=True,
+        ):
+          _px_sumar_al_parlay(
+              _res["partido"],
+              _res["etiqueta"],
+              op_all["Selección"],
+              op_all["Prob. Estimada (%)"],
+          )
+          st.rerun()
+
+  # --- ANÁLISIS DEL PARLAY ARMADO ---
+  st.markdown("### 🧠 Análisis de Probabilidad del Parlay")
+  _c_top1, _c_top2 = st.columns([3, 1])
+  with _c_top2:
+    if st.button("🗑️ Limpiar Parlay", key="px_clear_parlay_btn", use_container_width=True):
       st.session_state.parlay_picks = []
       st.rerun()
 
   if st.session_state.parlay_picks:
-    _df_parlay = pd.DataFrame(st.session_state.parlay_picks)
-    st.dataframe(_df_parlay, use_container_width=True, hide_index=True)
+    _df_p = pd.DataFrame(st.session_state.parlay_picks)
+    st.dataframe(_df_p, use_container_width=True, hide_index=True)
 
-    _prob_conjunta = 100.0
-    for _fila in st.session_state.parlay_picks:
-      _prob_conjunta *= _fila["Prob (%)"] / 100.0
+    _prob_parlay = 100.0
+    for fila in st.session_state.parlay_picks:
+      _prob_parlay *= fila["Prob. Estimada (%)"] / 100.0
+    _prob_parlay = round(_prob_parlay, 1)
 
-    _n_picks = len(st.session_state.parlay_picks)
-    _riesgo_txt = (
-        "🟢 Estructura compacta (2-3 picks): más control de riesgo"
-        if _n_picks <= 3
-        else "🟡 Parlay extendido (4-5 picks): usar monto moderado/bajo"
-    )
+    _n_sel = len(st.session_state.parlay_picks)
+    _mas_fuerte = max(st.session_state.parlay_picks, key=lambda x: x["Prob. Estimada (%)"])
+    _mas_debil = min(st.session_state.parlay_picks, key=lambda x: x["Prob. Estimada (%)"])
+
+    if _prob_parlay >= 30.0 and _n_sel <= 3:
+      st.success(
+          f"✅ **Probabilidad estimada del parlay: {_prob_parlay}%** ({_n_sel}"
+          " selecciones) — Estructura sólida y manejable para parlay corto."
+      )
+    elif _prob_parlay >= 15.0:
+      st.warning(
+          f"⚖️ **Probabilidad estimada del parlay: {_prob_parlay}%** ({_n_sel}"
+          " selecciones) — Viabilidad moderada; cuida el monto."
+      )
+    else:
+      st.error(
+          f"⚠️ **Probabilidad estimada del parlay: {_prob_parlay}%** ({_n_sel}"
+          " selecciones) — Probabilidad baja; conviene reducir selecciones o"
+          " subir el filtro de probabilidad."
+      )
+
     st.info(
-        f"**Selecciones:** {_n_picks}/5 | **Probabilidad teórica de acierto"
-        f" total:** **{_prob_conjunta:.1f}%** | {_riesgo_txt}"
+        f"**Análisis:** Tu pick más fuerte es **{_mas_fuerte['Selección']}**"
+        f" ({_mas_fuerte['Partido']} con **{_mas_fuerte['Prob. Estimada (%)']}%**)."
+        f" El punto más sensible del boleto es **{_mas_debil['Selección']}**"
+        f" ({_mas_debil['Partido']} con **{_mas_debil['Prob. Estimada (%)']}%**);"
+        " si buscas más probabilidad total, prioriza selecciones por encima de"
+        " 60% y mantén el parlay en 2 a 3 picks."
     )
-
+  else:
+    st.caption(
+        "Elige partidos arriba y agrega sus mejores opciones para ver aquí la"
+        " probabilidad real estimada del parlay y su análisis."
+    )
 
