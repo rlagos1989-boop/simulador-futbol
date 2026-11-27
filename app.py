@@ -997,4 +997,143 @@ with p3:
 with p4:
     st.subheader("📜 Rendimiento Histórico y Registros de Pronósticos")
     st.dataframe(st.session_state.historial_df, use_container_width=True)
+# ==============================================================================
+# MÓDULO FINAL: GRÁFICAS DE INERCIA POR EQUIPO Y DECISIÓN AUTOMÁTICA DEL DUELO
+# ==============================================================================
+
+
+def _inercia_tabla_liga(datos_equipos):
+  """Construye un DataFrame con datos planos e inercia/química para toda la liga."""
+  filas = []
+  for eq, m in datos_equipos.items():
+    pj = max(1.0, float(m.get("pj", 1)))
+    gf = float(m.get("gf", 1.2))
+    gc = float(m.get("gc", 1.2))
+    corners = float(m.get("corners", 5.0))
+    tarjetas = float(m.get("tarjetas", 2.2))
+
+    # Puntos estimados por partido bajo regla: victoria=3, empate=1, derrota=0
+    diff_g = gf - gc
+    if diff_g >= 0.45:
+      pts_partido = 2.4
+    elif diff_g >= 0.10:
+      pts_partido = 1.8
+    elif diff_g > -0.15:
+      pts_partido = 1.2
+    elif diff_g > -0.50:
+      pts_partido = 0.6
+    else:
+      pts_partido = 0.2
+
+    pts_acum = round(pts_partido * pj, 1)
+
+    # Química / Inercia (0-100): goles anotados, balance, córners y disciplina (tarjetas)
+    s_gf = np.clip((gf / 2.8) * 30.0, 0.0, 30.0)
+    s_bal = np.clip(((diff_g + 2.0) / 4.5) * 25.0, 0.0, 25.0)
+    s_cor = np.clip(((corners - 2.0) / 6.0) * 20.0, 0.0, 20.0)
+    s_pts = np.clip((pts_partido / 3.0) * 15.0, 0.0, 15.0)
+    s_dis = np.clip(((4.5 - tarjetas) / 3.0) * 10.0, 0.0, 10.0) # menos tarjetas = mejor química
+
+    inercia = round(float(np.clip(s_gf + s_bal + s_cor + s_pts + s_dis, 10.0, 99.0)), 1)
+
+    filas.append({
+        "Equipo": eq,
+        "Inercia": inercia,
+        "Pts_Est": pts_acum,
+        "Goles_Prom": round(gf, 2),
+        "GC_Prom": round(gc, 2),
+        "Corners_Prom": round(corners, 1),
+        "Tarjetas_Prom": round(tarjetas, 1),
+    })
+
+  df = pd.DataFrame(filas)
+  if df.empty:
+    return df
+  return df.sort_values(by="Inercia", ascending=False).reset_index(drop=True)
+
+
+if (
+    "datos_equipos" in locals()
+    and datos_equipos
+    and "eq_loc" in locals()
+    and "eq_vis" in locals()
+):
+  st.divider()
+  st.markdown("## 📊 Inercia de la Liga, Gráficas y Decisión Automática")
+
+  _df_liga = _inercia_tabla_liga(datos_equipos)
+
+  if not _df_liga.empty:
+    _g1, _g2, _g3 = st.columns(3)
+    with _g1:
+      st.markdown("**🔥 Inercia / Química por Equipo**")
+      st.bar_chart(_df_liga.set_index("Equipo")["Inercia"], use_container_width=True)
+    with _g2:
+      st.markdown("**⚽ Goles Anotados (Prom.) por Equipo**")
+      st.bar_chart(_df_liga.set_index("Equipo")["Goles_Prom"], use_container_width=True)
+    with _g3:
+      st.markdown("**🚩 Córners (Prom.) por Equipo**")
+      st.bar_chart(_df_liga.set_index("Equipo")["Corners_Prom"], use_container_width=True)
+
+    with st.expander("📋 Ver tabla completa (Datos planos vs. Inercia / Puntos)", expanded=False):
+      st.dataframe(_df_liga, use_container_width=True, hide_index=True)
+
+  # --- COMPARATIVA AUTOMÁTICA DEL PARTIDO SELECCIONADO ARRIBA ---
+  _fila_l = _df_liga[_df_liga["Equipo"] == eq_loc].iloc[0]
+  _fila_v = _df_liga[_df_liga["Equipo"] == eq_vis].iloc[0]
+
+  # Ajuste de localía/visita sobre la inercia y química
+  _iner_loc_efectiva = round(float(np.clip(_fila_l["Inercia"] * 1.07, 10.0, 99.5)), 1)
+  _iner_vis_efectiva = round(float(np.clip(_fila_v["Inercia"] * 0.94, 10.0, 97.0)), 1)
+  _dif_iner = round(_iner_loc_efectiva - _iner_vis_efectiva, 1)
+
+  # Comparativa de datos planos (ataque/defensa/córners/tarjetas)
+  _ventaja_plana = round(
+      ((_fila_l["Goles_Prom"] - _fila_v["GC_Prom"]) - (_fila_v["Goles_Prom"] - _fila_l["GC_Prom"])) * 10
+      + (_fila_l["Corners_Prom"] - _fila_v["Corners_Prom"]) * 1.5
+      + (_fila_v["Tarjetas_Prom"] - _fila_l["Tarjetas_Prom"]) * 1.5,
+      1,
+  )
+
+  st.markdown(f"### ⚔️ Comparativa Automática: **{eq_loc} (Local)** vs. **{eq_vis} (Visita)**")
+  _c1, _c2, _c3, _c4 = st.columns(4)
+  _c1.metric(f"Inercia {eq_loc} (Casa)", f"{_iner_loc_efectiva}/100", f"{_dif_iner:+.1f} vs Visita")
+  _c2.metric(f"Inercia {eq_vis} (Visita)", f"{_iner_vis_efectiva}/100")
+  _c3.metric("Goles / Córners / Tarj. (Loc)", f"{_fila_l['Goles_Prom']} / {_fila_l['Corners_Prom']} / {_fila_l['Tarjetas_Prom']}")
+  _c4.metric("Goles / Córners / Tarj. (Vis)", f"{_fila_v['Goles_Prom']} / {_fila_v['Corners_Prom']} / {_fila_v['Tarjetas_Prom']}")
+
+  # Simulación rápida con inercia + datos planos para decisión automática
+  _lam_l = max(0.2, ((_fila_l["Goles_Prom"] + _fila_v["GC_Prom"]) / 2.0) * float(np.clip(1.0 + _dif_iner * 0.004, 0.75, 1.35)))
+  _lam_v = max(0.2, ((_fila_v["Goles_Prom"] + _fila_l["GC_Prom"]) / 2.0) * float(np.clip(1.0 - _dif_iner * 0.004, 0.75, 1.35)))
+  _s_l = np.random.poisson(_lam_l, 10000)
+  _s_v = np.random.poisson(_lam_v, 10000)
+  _p_l = float(np.mean(_s_l > _s_v) * 100)
+  _p_e = float(np.mean(_s_l == _s_v) * 100)
+  _p_v = float(np.mean(_s_l < _s_v) * 100)
+  _p_o25 = float(np.mean((_s_l + _s_v) > 2.5) * 100)
+
+  # Decisión automática
+  if _dif_iner >= 12 and _ventaja_plana >= 2.0 and _p_l >= 52.0:
+    _decision = f"✅ **DECISIÓN AUTOMÁTICA: GANA {eq_loc.upper()} (LOCAL)** — La inercia, química y datos planos respaldan al local ({_p_l:.1f}%)."
+    st.success(_decision)
+  elif _dif_iner <= -12 and _ventaja_plana <= -2.0 and _p_v >= 50.0:
+    _decision = f"✅ **DECISIÓN AUTOMÁTICA: GANA {eq_vis.upper()} (VISITA)** — La inercia y química superan la localía ({_p_v:.1f}%)."
+    st.success(_decision)
+  elif abs(_dif_iner) < 12 and _p_o25 >= 58.0:
+    _decision = f"⚽ **DECISIÓN AUTOMÁTICA: IR A OVER 2.5 GOLES** — Fuerzas parejas en inercia, pero el ritmo ofensivo/córners apunta a partido abierto ({_p_o25:.1f}%)."
+    st.info(_decision)
+  elif abs(_dif_iner) < 10 and _p_e >= 27.0:
+    _decision = f"⚠️ **DECISIÓN AUTOMÁTICA: PARTIDO TRAMPA / DOBLE OPORTUNIDAD** — Inercias muy cercanas ({abs(_dif_iner):.1f} pts) y buen margen de empate ({_p_e:.1f}%). Evitar 1X2 seco en parlay."
+    st.warning(_decision)
+  else:
+    _fav = eq_loc if _p_l >= _p_v else eq_vis
+    _prob_fav = max(_p_l, _p_v)
+    _decision = f"⚖️ **DECISIÓN AUTOMÁTICA: TENDENCIA A {_fav.upper()} ({_prob_fav:.1f}%)** — Revisa si conviene Doble Oportunidad o línea de goles antes de meterlo a parlay."
+    st.info(_decision)
+
+  st.caption(
+      f"Proyección por inercia (10,000 sim.): **{eq_loc} {np.mean(_s_l):.2f}** - **{np.mean(_s_v):.2f} {eq_vis}** "
+      f"| Probabilidades: **Local {_p_l:.1f}%** · **Empate {_p_e:.1f}%** · **Visita {_p_v:.1f}%** · **Over 2.5 {_p_o25:.1f}%**"
+  )
+
 
