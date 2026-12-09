@@ -1535,73 +1535,73 @@ if _eqs_act and len(_eqs_act) >= 2:
     st.session_state.mb_ultima_firma = None
     st.rerun()
 
- if _hist:
-    _hist_limpio = [x for x in _hist if isinstance(x, dict)]
-    if len(_hist_limpio) != len(_hist):
-      _hist = _hist_limpio
-      _mb_guardar_hist(_hist)
-
-    _df_h = pd.DataFrame(_hist)
-    _col_estado = (
-        "Estado"
-        if "Estado" in _df_h.columns
-        else (
-            "Estado Control"
-            if "Estado Control" in _df_h.columns
-            else None
-        )
-    )
-
-    if _col_estado:
-      _ok = int((_df_h[_col_estado] == "Acierto").sum())
-      _ko = int((_df_h[_col_estado] == "Fallo").sum())
-    else:
-      _ok, _ko = 0, 0
-
-    _cerr = _ok + _ko
-    _ef = round((_ok / _cerr) * 100.0, 1) if _cerr > 0 else 0.0
-
-    _h1, _h2, _h3, _h4 = st.columns(4)
-    _h1.metric("Registrados", len(_df_h))
-    _h2.metric("Aciertos", _ok)
-    _h3.metric("Fallos", _ko)
-    _h4.metric("Efectividad", f"{_ef}%" if _cerr > 0 else "Pendiente")
-
-    for i in range(len(_hist) - 1, -1, -1):
-      it = _hist[i]
-      _part_txt = it.get("Partido") or it.get("partido") or "Cruce sin nombre"
-      _pron_txt = (
-          it.get("Pronóstico")
-          or it.get("Pronóstico Más Favorable")
-          or it.get("pronostico")
-          or "Sin pronóstico"
-      )
-      _prob_txt = (
-          it.get("Prob. (%)")
-          or it.get("Prob. Est. (%)")
-          or it.get("prob")
-          or "--"
-      )
-      _est_txt = (
-          it.get("Estado")
-          or it.get("Estado Control")
-          or it.get("estado")
-          or "Pendiente"
-      )
-
-      r1, r2, r3 = st.columns([4, 1, 1])
-      with r1:
-        st.write(
-            f"**{_part_txt}** -> **{_pron_txt}** ({_prob_txt}%) | {_est_txt}"
-        )
-      with r2:
-        if st.button("Acierto ✅", key=f"mb_ok_{i}", use_container_width=True):
-          _hist[i]["Estado"] = "Acierto"
-          _mb_guardar_hist(_hist)
-          st.rerun()
-      with r3:
-        if st.button("Fallo ❌", key=f"mb_ko_{i}", use_container_width=True):
-          _hist[i]["Estado"] = "Fallo"
-          _mb_guardar_hist(_hist)
-          st.rerun()
-
+         if _hist:
+            _hist_limpio = [x for x in _hist if isinstance(x, dict)]
+            if len(_hist_limpio) != len(_hist):
+              _hist = _hist_limpio
+              _mb_guardar_hist(_hist)
+        
+            _df_h = pd.DataFrame(_hist)
+            _col_estado = (
+                "Estado"
+                if "Estado" in _df_h.columns
+                else (
+                    "Estado Control"
+                    if "Estado Control" in _df_h.columns
+                    else None
+                )
+            )
+        
+            if _col_estado:
+              _ok = int((_df_h[_col_estado] == "Acierto").sum())
+              _ko = int((_df_h[_col_estado] == "Fallo").sum())
+            else:
+              _ok, _ko = 0, 0
+        
+            _cerr = _ok + _ko
+            _ef = round((_ok / _cerr) * 100.0, 1) if _cerr > 0 else 0.0
+        
+            _h1, _h2, _h3, _h4 = st.columns(4)
+            _h1.metric("Registrados", len(_df_h))
+            _h2.metric("Aciertos", _ok)
+            _h3.metric("Fallos", _ko)
+            _h4.metric("Efectividad", f"{_ef}%" if _cerr > 0 else "Pendiente")
+        
+            for i in range(len(_hist) - 1, -1, -1):
+              it = _hist[i]
+              _part_txt = it.get("Partido") or it.get("partido") or "Cruce sin nombre"
+              _pron_txt = (
+                  it.get("Pronóstico")
+                  or it.get("Pronóstico Más Favorable")
+                  or it.get("pronostico")
+                  or "Sin pronóstico"
+              )
+              _prob_txt = (
+                  it.get("Prob. (%)")
+                  or it.get("Prob. Est. (%)")
+                  or it.get("prob")
+                  or "--"
+              )
+              _est_txt = (
+                  it.get("Estado")
+                  or it.get("Estado Control")
+                  or it.get("estado")
+                  or "Pendiente"
+              )
+        
+              r1, r2, r3 = st.columns([4, 1, 1])
+              with r1:
+                st.write(
+                    f"**{_part_txt}** -> **{_pron_txt}** ({_prob_txt}%) | {_est_txt}"
+                )
+              with r2:
+                if st.button("Acierto ✅", key=f"mb_ok_{i}", use_container_width=True):
+                  _hist[i]["Estado"] = "Acierto"
+                  _mb_guardar_hist(_hist)
+                  st.rerun()
+              with r3:
+                if st.button("Fallo ❌", key=f"mb_ko_{i}", use_container_width=True):
+                  _hist[i]["Estado"] = "Fallo"
+                  _mb_guardar_hist(_hist)
+                  st.rerun()
+        
