@@ -1348,4 +1348,458 @@ if (
         "Elige partidos arriba y agrega sus mejores opciones para ver aquí la"
         " probabilidad real estimada del parlay y su análisis."
     )
+# ==============================================================================
+# MÓDULO FINAL: BUCLE CON DATOS VIVOS DE DATOS_EQUIPOS + OLA + DASHBOARD AUTO
+# ==============================================================================
+import json
+import os
+import altair as alt
+
+_AUTO_LOG_PATH = "historial_bucle_auto.json"
+
+
+def _bv_cargar_historial():
+  if "auto_registro_bucle" not in st.session_state:
+    if os.path.exists(_AUTO_LOG_PATH):
+      try:
+        with open(_AUTO_LOG_PATH, "r", encoding="utf-8") as f:
+          data = json.load(f)
+          st.session_state.auto_registro_bucle = (
+              data if isinstance(data, list) else []
+          )
+      except Exception:
+        st.session_state.auto_registro_bucle = []
+    else:
+      st.session_state.auto_registro_bucle = []
+  return st.session_state.auto_registro_bucle
+
+
+def _bv_guardar_historial(lista):
+  st.session_state.auto_registro_bucle = lista
+  try:
+    with open(_AUTO_LOG_PATH, "w", encoding="utf-8") as f:
+      json.dump(lista, f, ensure_ascii=False, indent=2)
+  except Exception:
+    pass
+
+
+def _bv_leer_metricas_vivas(m):
+  """Lee siempre los valores actuales del diccionario del equipo (derrota = 0 pts)."""
+  gf = float(m.get("gf", 1.2))
+  gc = float(m.get("gc", 1.2))
+  corners = float(m.get("corners", 5.0))
+  tarjetas = float(m.get("tarjetas", 2.2))
+
+  seq_raw = (
+      m.get("u5")
+      or m.get("ultimos_5")
+      or m.get("forma_u5")
+      or m.get("racha")
+      or ""
+  )
+  if isinstance(seq_raw, (list, tuple)):
+    tokens = [str(x).strip().upper() for x in seq_raw if str(x).strip()]
+  else:
+    tokens = [
+        t.strip().upper()
+        for t in str(seq_raw).replace(",", "-").split("-")
+        if t.strip()
+    ]
+
+  if tokens:
+    tokens = tokens[-5:]
+    pts_u5 = sum(
+        3 if t in ("W", "V", "G", "1") else (1 if t in ("D", "E", "X") else 0)
+        for t in tokens
+    )
+    victorias = sum(1 for t in tokens if t in ("W", "V", "G", "1"))
+    empates = sum(1 for t in tokens if t in ("D", "E", "X"))
+    derrotas = sum(
+        1 for t in tokens if t not in ("W", "V", "G", "1", "D", "E", "X")
+    )
+    racha_txt = "-".join(tokens)
+  else:
+    neto = gf - gc
+    if neto >= 0.65:
+      pts_u5, victorias, empates, derrotas, racha_txt = 12, 4, 0, 1, "W-W-L-W-W"
+    elif neto >= 0.25:
+      pts_u5, victorias, empates, derrotas, racha_txt = 9, 2, 3, 0, "W-D-D-W-D"
+    elif neto > -0.20:
+      pts_u5, victorias, empates, derrotas, racha_txt = 6, 1, 3, 1, "D-W-D-L-D"
+    else:
+      pts_u5, victorias, empates, derrotas, racha_txt = 3, 1, 0, 4, "L-L-W-L-L"
+
+  s_racha = np.clip((pts_u5 / 15.0) * 32.0, 0.0, 32.0)
+  s_ataque = np.clip((gf / 2.8) * 24.0, 0.0, 24.0)
+  s_defensa = np.clip(((2.6 - gc) / 2.6) * 20.0, 0.0, 20.0)
+  s_ritmo = np.clip(
+      ((corners - 2.0) / 6.0) * 14.0 + ((4.5 - tarjetas) / 3.0) * 10.0,
+      0.0,
+      24.0,
+  )
+  nivel_ola = round(
+      float(np.clip(s_racha + s_ataque + s_defensa + s_ritmo, 8.0, 99.0)), 1
+  )
+
+  punta_ola = (nivel_ola >= 80.0) or (victorias >= 4 and nivel_ola >= 74.0)
+  quiebre = (derrotas >= 2) or (empates >= 2 and pts_u5 <= 6 and nivel_ola < 65.0)
+
+  if punta_ola:
+    fase_corta = "Punta de Ola"
+    punto_ola = "🌊 Punta de Ola (Techo)"
+    ajuste = -4.5
+  elif quiebre:
+    fase_corta = "Quiebre"
+    punto_ola = "⚡ Quiebre / Bajada"
+    ajuste = -5.5
+  elif nivel_ola < 42.0:
+    fase_corta = "Fondo"
+    punto_ola = "📉 Fondo / Valle"
+    ajuste = -2.0
+  else:
+    fase_corta = "Subiendo"
+    punto_ola = "📈 Subiendo / Impulso"
+    ajuste = +2.5
+
+  return {
+      "nivel_ola": nivel_ola,
+      "pts_u5": pts_u5,
+      "victorias": victorias,
+      "empates": empates,
+      "derrotas": derrotas,
+      "racha": racha_txt,
+      "punta_ola": punta_ola,
+      "quiebre": quiebre,
+      "fase_corta": fase_corta,
+      "punto_ola": punto_ola,
+      "ajuste": ajuste,
+      "gf": gf,
+      "gc": gc,
+      "corners": corners,
+      "tarjetas": tarjetas,
+  }
+
+
+def _bv_calcular_bucle(eq_l, eq_v, datos_eq):
+  ml = _bv_leer_metricas_vivas(datos_eq[eq_l])
+  mv = _bv_leer_metricas_vivas(datos_eq[eq_v])
+
+  iner_l_ef = round(
+      float(np.clip(ml["nivel_ola"] * 1.07 + ml["ajuste"], 10.0, 99.5)), 1
+  )
+  iner_v_ef = round(
+      float(np.clip(mv["nivel_ola"] * 0.94 + mv["ajuste"], 10.0, 97.0)), 1
+  )
+  dif_ef = round(iner_l_ef - iner_v_ef, 1)
+
+  lam_l = max(
+      0.2,
+      ((ml["gf"] + mv["gc"]) / 2.0)
+      * float(np.clip(1.0 + dif_ef * 0.004, 0.72, 1.35)),
+  )
+  lam_v = max(
+      0.2,
+      ((mv["gf"] + ml["gc"]) / 2.0)
+      * float(np.clip(1.0 - dif_ef * 0.004, 0.72, 1.35)),
+  )
+
+  gl = np.random.poisson(lam_l, 10000)
+  gv = np.random.poisson(lam_v, 10000)
+
+  p_l = round(float(np.mean(gl > gv) * 100.0), 1)
+  p_e = round(float(np.mean(gl == gv) * 100.0), 1)
+  p_v = round(float(np.mean(gl < gv) * 100.0), 1)
+
+  if abs(dif_ef) < 6.5 and p_e >= 26.0:
+    resultado_bucle = "🤝 EMPATE POR EQUILIBRIO DE BUCLE"
+    pronostico = "Empate"
+    evento = "EMPATE"
+    prob = p_e
+    explicacion = (
+        f"Inercias vivas cercanas ({iner_l_ef} vs {iner_v_ef}) y paridad en"
+        f" simulación: el bucle apunta a **Empate ({p_e}%)**."
+    )
+  elif ml["punta_ola"] and dif_ef < 10.0:
+    pronostico = "Empate" if p_e >= p_v else f"Gana {eq_v}"
+    resultado_bucle = f"🌊📉 PUNTA DE OLA LOCAL -> {pronostico.upper()}"
+    evento = "PUNTA DE OLA"
+    prob = max(p_e, p_v)
+    explicacion = (
+        f"**{eq_l}** está en la punta de la ola ({ml['nivel_ola']}/100,"
+        f" {ml['racha']}) con riesgo de bajar su nivel; el ciclo abre puerta a"
+        f" **{pronostico} ({prob}%)**."
+    )
+  elif mv["punta_ola"] and dif_ef > -10.0:
+    pronostico = f"Gana {eq_l}" if p_l >= p_e else "Empate"
+    resultado_bucle = f"🌊📉 PUNTA DE OLA VISITA -> {pronostico.upper()}"
+    evento = "PUNTA DE OLA"
+    prob = max(p_l, p_e)
+    explicacion = (
+        f"**{eq_v}** llega en la punta de la ola ({mv['nivel_ola']}/100,"
+        f" {mv['racha']}) y puede moderar su nivel de visita; favorece a"
+        f" **{pronostico} ({prob}%)**."
+    )
+  elif ml["quiebre"] and p_v > p_l:
+    pronostico = f"Gana {eq_v}"
+    resultado_bucle = f"⚡ QUIEBRE DE {eq_l.upper()} -> {pronostico.upper()}"
+    evento = "QUIEBRE"
+    prob = p_v
+    explicacion = (
+        f"**{eq_l}** muestra quiebre en sus datos vivos ({ml['racha']},"
+        f" {ml['derrotas']}D/{ml['empates']}E); el bucle favorece a"
+        f" **{eq_v} ({p_v}%)**."
+    )
+  elif mv["quiebre"] and p_l > p_v:
+    pronostico = f"Gana {eq_l}"
+    resultado_bucle = f"⚡ QUIEBRE DE {eq_v.upper()} -> {pronostico.upper()}"
+    evento = "QUIEBRE"
+    prob = p_l
+    explicacion = (
+        f"**{eq_v}** presenta quiebre en sus datos vivos ({mv['racha']},"
+        f" {mv['derrotas']}D/{mv['empates']}E); el bucle favorece a"
+        f" **{eq_l} ({p_l}%)**."
+    )
+  elif p_l >= p_v and p_l >= p_e:
+    pronostico = f"Gana {eq_l}"
+    resultado_bucle = f"🏆 {pronostico.upper()} (LOCAL)"
+    evento = "VICTORIA LOCAL"
+    prob = p_l
+    explicacion = (
+        f"**{eq_l}** sostiene mejor ciclo con datos vivos ({iner_l_ef} vs"
+        f" {iner_v_ef}) y **{p_l}%** de victoria."
+    )
+  elif p_v > p_l and p_v >= p_e:
+    pronostico = f"Gana {eq_v}"
+    resultado_bucle = f"🏆 {pronostico.upper()} (VISITA)"
+    evento = "VICTORIA VISITA"
+    prob = p_v
+    explicacion = (
+        f"**{eq_v}** lidera el ciclo con datos vivos ({iner_v_ef} vs"
+        f" {iner_l_ef}) y **{p_v}%** de victoria."
+    )
+  else:
+    pronostico = "Empate"
+    resultado_bucle = "🤝 EMPATE"
+    evento = "EMPATE"
+    prob = p_e
+    explicacion = f"El cálculo del bucle arroja **Empate ({p_e}%)**."
+
+  return {
+      "resultado_bucle": resultado_bucle,
+      "pronostico": pronostico,
+      "evento": evento,
+      "prob": prob,
+      "explicacion": explicacion,
+      "p_l": p_l,
+      "p_e": p_e,
+      "p_v": p_v,
+      "ml": ml,
+      "mv": mv,
+      "iner_l_ef": iner_l_ef,
+      "iner_v_ef": iner_v_ef,
+  }
+
+
+if (
+    "datos_equipos" in locals()
+    and datos_equipos
+    and "eq_loc" in locals()
+    and "eq_vis" in locals()
+    and eq_loc in datos_equipos
+    and eq_vis in datos_equipos
+    and eq_loc != eq_vis
+):
+  st.divider()
+  st.markdown("## 🔁 Bucle en Tiempo Real con Datos Actualizados y Dashboard")
+
+  _liga_act = liga_sel if "liga_sel" in locals() else "Liga Activa"
+  _bucle_res = _bv_calcular_bucle(eq_loc, eq_vis, datos_equipos)
+  _hist = _bv_cargar_historial()
+
+  # Firma de datos vivos para detectar si cambió algún dato del cruce o el pronóstico
+  _sig_datos = (
+      f"{_liga_act}|{eq_loc} vs. {eq_vis}|{_bucle_res['pronostico']}|"
+      f"{_bucle_res['ml']['nivel_ola']}|{_bucle_res['mv']['nivel_ola']}"
+  )
+  if st.session_state.get("ultima_firma_bucle_vivo") != _sig_datos:
+    _ya_pendiente = any(
+        r.get("Liga") == _liga_act
+        and r.get("Partido") == f"{eq_loc} vs. {eq_vis}"
+        and r.get("Pronóstico Más Favorable") == _bucle_res["pronostico"]
+        and r.get("Estado Control") == "Pendiente"
+        for r in _hist
+    )
+    if not _ya_pendiente:
+      _hist.append({
+          "Liga": _liga_act,
+          "Partido": f"{eq_loc} vs. {eq_vis}",
+          "Pronóstico Más Favorable": _bucle_res["pronostico"],
+          "Prob. Est. (%)": _bucle_res["prob"],
+          "Ciclo": _bucle_res["evento"],
+          "Ola Loc / Vis": (
+              f"{_bucle_res['ml']['nivel_ola']} /"
+              f" {_bucle_res['mv']['nivel_ola']}"
+          ),
+          "Estado Control": "Pendiente",
+      })
+      _bv_guardar_historial(_hist)
+    st.session_state.ultima_firma_bucle_vivo = _sig_datos
+
+  if _bucle_res["evento"] in ("QUIEBRE", "PUNTA DE OLA"):
+    st.warning(
+        f"**{_bucle_res['resultado_bucle']}** ({_bucle_res['prob']}%) —"
+        f" {_bucle_res['explicacion']}"
+    )
+  elif _bucle_res["evento"] == "EMPATE":
+    st.info(
+        f"**{_bucle_res['resultado_bucle']}** ({_bucle_res['prob']}%) —"
+        f" {_bucle_res['explicacion']}"
+    )
+  else:
+    st.success(
+        f"**{_bucle_res['resultado_bucle']}** ({_bucle_res['prob']}%) —"
+        f" {_bucle_res['explicacion']}"
+    )
+
+  _c1, _c2, _c3, _c4 = st.columns(4)
+  _c1.metric(
+      f"Gana {eq_loc}",
+      f"{_bucle_res['p_l']}%",
+      f"Ola ef. {_bucle_res['iner_l_ef']}",
+  )
+  _c2.metric("Empate", f"{_bucle_res['p_e']}%")
+  _c3.metric(
+      f"Gana {eq_vis}",
+      f"{_bucle_res['p_v']}%",
+      f"Ola ef. {_bucle_res['iner_v_ef']}",
+  )
+  _c4.metric("Pronóstico Favorable", _bucle_res["pronostico"])
+
+  # Gráfica de la ola con los datos vivos de los equipos
+  _filas_ola = []
+  _eqs_vivos = list(datos_equipos.keys())
+  for idx_e, eq_n in enumerate(_eqs_vivos):
+    mv_eq = _bv_leer_metricas_vivas(datos_equipos[eq_n])
+    es_loc_n = eq_n == eq_loc
+    es_vis_n = eq_n == eq_vis
+    if es_loc_n and eq_vis in datos_equipos:
+      riv_m = _bv_leer_metricas_vivas(datos_equipos[eq_vis])
+      f_propia = mv_eq["nivel_ola"] + mv_eq["ajuste"] + 4.0
+      f_rival = riv_m["nivel_ola"] + riv_m["ajuste"] - 3.0
+    elif es_vis_n and eq_loc in datos_equipos:
+      riv_m = _bv_leer_metricas_vivas(datos_equipos[eq_loc])
+      f_propia = mv_eq["nivel_ola"] + mv_eq["ajuste"] - 3.0
+      f_rival = riv_m["nivel_ola"] + riv_m["ajuste"] + 4.0
+    else:
+      riv_n = _eqs_vivos[(idx_e + 1) % len(_eqs_vivos)]
+      riv_m = _bv_leer_metricas_vivas(datos_equipos[riv_n])
+      f_propia = mv_eq["nivel_ola"] + mv_eq["ajuste"]
+      f_rival = riv_m["nivel_ola"] + riv_m["ajuste"]
+
+    dif_prox = f_propia - f_rival
+    if dif_prox >= 8.0:
+      prox_txt = "🟢 Ganará"
+    elif dif_prox <= -8.0:
+      prox_txt = "🔴 Perderá"
+    else:
+      prox_txt = "🟡 Empate / Parejo"
+
+    _filas_ola.append({
+        "Equipo": eq_n,
+        "Nivel de Ola": mv_eq["nivel_ola"],
+        "Fase": mv_eq["fase_corta"],
+        "Punto en la Ola": mv_eq["punto_ola"],
+        "Próximo Partido": prox_txt,
+        "Racha": mv_eq["racha"],
+    })
+
+  _df_ola = pd.DataFrame(_filas_ola)
+  _chart_ola = (
+      alt.Chart(_df_ola)
+      .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6)
+      .encode(
+          x=alt.X("Equipo:N", sort="-y", title="Equipo"),
+          y=alt.Y(
+              "Nivel de Ola:Q",
+              scale=alt.Scale(domain=[0, 100]),
+              title="Ola Actual (Datos Vivos)",
+          ),
+          color=alt.Color(
+              "Fase:N",
+              title="Punto del Ciclo",
+              scale=alt.Scale(
+                  domain=["Subiendo", "Punta de Ola", "Quiebre", "Fondo"],
+                  range=["#22c55e", "#f59e0b", "#ef4444", "#64748b"],
+              ),
+          ),
+          tooltip=[
+              "Equipo",
+              "Nivel de Ola",
+              "Punto en la Ola",
+              "Próximo Partido",
+              "Racha",
+          ],
+      )
+      .properties(height=300)
+  )
+  st.altair_chart(_chart_ola, use_container_width=True)
+  st.dataframe(_df_ola, use_container_width=True, hide_index=True)
+
+  # Dashboard de control de aciertos
+  st.markdown("### 📊 Dashboard de Control de Aciertos")
+  _d1, _d2 = st.columns([3, 1])
+  with _d2:
+    if st.button(
+        "🗑️ Limpiar Historial", key="bv_clear_hist", use_container_width=True
+    ):
+      _bv_guardar_historial([])
+      st.session_state.ultima_firma_bucle_vivo = None
+      st.rerun()
+
+  if _hist:
+    _df_h = pd.DataFrame(_hist)
+    _tot = len(_df_h)
+    _ok = int((_df_h["Estado Control"] == "Acierto").sum())
+    _ko = int((_df_h["Estado Control"] == "Fallo").sum())
+    _cerr = _ok + _ko
+    _efec = round((_ok / _cerr) * 100.0, 1) if _cerr > 0 else 0.0
+
+    _m1, _m2, _m3, _m4 = st.columns(4)
+    _m1.metric("Partidos Medidos", _tot)
+    _m2.metric("Aciertos", _ok)
+    _m3.metric("Fallos", _ko)
+    _m4.metric("Efectividad", f"{_efec}%" if _cerr > 0 else "Pendiente")
+
+    _g1, _g2 = st.columns(2)
+    with _g1:
+      st.bar_chart(
+          _df_h["Pronóstico Más Favorable"].value_counts(),
+          use_container_width=True,
+      )
+    with _g2:
+      st.bar_chart(
+          _df_h["Estado Control"].value_counts(), use_container_width=True
+      )
+
+    st.dataframe(_df_h, use_container_width=True, hide_index=True)
+
+    for idx_h in range(len(_hist) - 1, -1, -1):
+      _item = _hist[idx_h]
+      _r1, _r2, _r3 = st.columns([4, 1, 1])
+      with _r1:
+        st.write(
+            f"**{_item['Partido']}** ->"
+            f" **{_item['Pronóstico Más Favorable']}**"
+            f" ({_item['Prob. Est. (%)']}%) | {_item['Estado Control']}"
+        )
+      with _r2:
+        if st.button("Acierto ✅", key=f"bv_ok_{idx_h}", use_container_width=True):
+          _hist[idx_h]["Estado Control"] = "Acierto"
+          _bv_guardar_historial(_hist)
+          st.rerun()
+      with _r3:
+        if st.button("Fallo ❌", key=f"bv_ko_{idx_h}", use_container_width=True):
+          _hist[idx_h]["Estado Control"] = "Fallo"
+          _bv_guardar_historial(_hist)
+          st.rerun()
 
