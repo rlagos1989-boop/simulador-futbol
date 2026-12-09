@@ -1137,51 +1137,41 @@ if (
   )
 
 # ==============================================================================
-# MÓDULO DINÁMICO: ENLACE EN VIVO CON EL PARTIDO DE ARRIBA, OLA Y BUCLE
+# BLOQUE FINAL UNIFICADO: BUCLE INTEGRAL + OLA + HISTORIAL AUTO Y ACIERTOS
 # ==============================================================================
+import json
+import os
 import altair as alt
 
-
-def _dyn_extraer_datos_equipos():
-  """Obtiene el diccionario vivo de equipos si existe en el ámbito actual."""
-  if "datos_equipos" in globals() and isinstance(datos_equipos, dict) and datos_equipos:
-    return datos_equipos
-  if "datos_equipos" in locals() and isinstance(datos_equipos, dict) and datos_equipos:
-    return datos_equipos
-  return None
+_HISTORIAL_BUCLE_FILE = "historial_bucle_auto.json"
 
 
-def _dyn_resolver_cruce_activo(datos_eq):
-  """Toma siempre el local y visitante activos seleccionados arriba."""
-  claves = list(datos_eq.keys())
-  loc = None
-  vis = None
-
-  for nombre_var in ("eq_loc", "equipo_local", "local_sel", "sel_local"):
-    if nombre_var in globals() and globals()[nombre_var] in datos_eq:
-      loc = globals()[nombre_var]
-      break
-    if nombre_var in locals() and locals()[nombre_var] in datos_eq:
-      loc = locals()[nombre_var]
-      break
-
-  for nombre_var in ("eq_vis", "equipo_visitante", "visita_sel", "sel_visita"):
-    if nombre_var in globals() and globals()[nombre_var] in datos_eq:
-      vis = globals()[nombre_var]
-      break
-    if nombre_var in locals() and locals()[nombre_var] in datos_eq:
-      vis = locals()[nombre_var]
-      break
-
-  if loc is None and len(claves) >= 1:
-    loc = claves[0]
-  if vis is None or vis == loc:
-    vis = next((c for c in claves if c != loc), claves[0])
-
-  return loc, vis
+def _bf_cargar_historial():
+  if "bf_historial_bucle" not in st.session_state:
+    if os.path.exists(_HISTORIAL_BUCLE_FILE):
+      try:
+        with open(_HISTORIAL_BUCLE_FILE, "r", encoding="utf-8") as f:
+          loaded = json.load(f)
+          st.session_state.bf_historial_bucle = (
+              loaded if isinstance(loaded, list) else []
+          )
+      except Exception:
+        st.session_state.bf_historial_bucle = []
+    else:
+      st.session_state.bf_historial_bucle = []
+  return st.session_state.bf_historial_bucle
 
 
-def _dyn_calcular_ola(m):
+def _bf_guardar_historial(registros):
+  st.session_state.bf_historial_bucle = registros
+  try:
+    with open(_HISTORIAL_BUCLE_FILE, "w", encoding="utf-8") as f:
+      json.dump(registros, f, ensure_ascii=False, indent=2)
+  except Exception:
+    pass
+
+
+def _bf_analizar_ciclo(m):
   gf = float(m.get("gf", 1.2))
   gc = float(m.get("gc", 1.2))
   corners = float(m.get("corners", 5.0))
@@ -1214,17 +1204,44 @@ def _dyn_calcular_ola(m):
     derrotas = sum(
         1 for t in tokens if t not in ("W", "V", "G", "1", "D", "E", "X")
     )
+
+    ultimo_tk = tokens[-1]
+    if ultimo_tk in ("W", "V", "G", "1"):
+      tipo_racha = "W"
+    elif ultimo_tk in ("D", "E", "X"):
+      tipo_racha = "D"
+    else:
+      tipo_racha = "L"
+
+    rachas_seg = 0
+    for tk in reversed(tokens):
+      es_w = tk in ("W", "V", "G", "1")
+      es_d = tk in ("D", "E", "X")
+      es_l = not es_w and not es_d
+      if (
+          (tipo_racha == "W" and es_w)
+          or (tipo_racha == "D" and es_d)
+          or (tipo_racha == "L" and es_l)
+      ):
+        rachas_seg += 1
+      else:
+        break
+
     racha_txt = "-".join(tokens)
   else:
     neto = gf - gc
     if neto >= 0.65:
-      pts_u5, victorias, empates, derrotas, racha_txt = 12, 4, 0, 1, "W-W-L-W-W"
+      pts_u5, victorias, empates, derrotas = 12, 4, 0, 1
+      tipo_racha, rachas_seg, racha_txt = "W", 2, "W-W-L-W-W"
     elif neto >= 0.25:
-      pts_u5, victorias, empates, derrotas, racha_txt = 9, 2, 3, 0, "W-D-D-W-D"
+      pts_u5, victorias, empates, derrotas = 9, 2, 3, 0
+      tipo_racha, rachas_seg, racha_txt = "D", 1, "W-D-D-W-D"
     elif neto > -0.20:
-      pts_u5, victorias, empates, derrotas, racha_txt = 6, 1, 3, 1, "D-W-D-L-D"
+      pts_u5, victorias, empates, derrotas = 6, 1, 3, 1
+      tipo_racha, rachas_seg, racha_txt = "D", 1, "D-W-D-L-D"
     else:
-      pts_u5, victorias, empates, derrotas, racha_txt = 3, 1, 0, 4, "L-L-W-L-L"
+      pts_u5, victorias, empates, derrotas = 3, 1, 0, 4
+      tipo_racha, rachas_seg, racha_txt = "L", 2, "L-L-W-L-L"
 
   s_racha = np.clip((pts_u5 / 15.0) * 32.0, 0.0, 32.0)
   s_ataque = np.clip((gf / 2.8) * 24.0, 0.0, 24.0)
@@ -1238,60 +1255,125 @@ def _dyn_calcular_ola(m):
       float(np.clip(s_racha + s_ataque + s_defensa + s_ritmo, 8.0, 99.0)), 1
   )
 
-  # Orden estricto: Punta de Ola (amarillo), Quiebre (rojo), Fondo (gris), Subiendo (verde)
-  if nivel_ola >= 80.0 or (victorias >= 4 and nivel_ola >= 74.0):
+  muchos_ganados = (tipo_racha == "W" and rachas_seg >= 3) or (
+      victorias >= 4 and nivel_ola >= 76.0
+  )
+  seguir_perdiendo = (tipo_racha == "L" and rachas_seg >= 2) or (derrotas >= 3)
+  quiebre_activo = derrotas >= 2 or (
+      empates >= 2 and pts_u5 <= 6 and nivel_ola < 65.0
+  )
+
+  if muchos_ganados:
     fase = "Punta de Ola"
-    etiqueta_ola = "🟡 Punta de Ola (Techo)"
-    ajuste = -4.5
-  elif derrotas >= 2 or (empates >= 2 and pts_u5 <= 6 and nivel_ola < 65.0):
-    fase = "Quiebre"
-    etiqueta_ola = "🔴 Quiebre (Bajada / Racha Rota)"
     ajuste = -5.5
+    diagnostico = (
+        f"⚠️ Próximo a perder / frenar por racha larga ({rachas_seg}G"
+        f" seguidos / {victorias}W en U5)"
+    )
+  elif seguir_perdiendo:
+    fase = "Quiebre"
+    ajuste = -6.0
+    diagnostico = (
+        f"🔴 Seguirá perdiendo / racha negativa ({rachas_seg}L seguidos /"
+        f" {derrotas}L en U5)"
+    )
+  elif quiebre_activo:
+    fase = "Quiebre"
+    ajuste = -4.5
+    diagnostico = f"🔴 Quiebre de ciclo ({derrotas}L / {empates}D recientes)"
   elif nivel_ola < 42.0:
     fase = "Fondo"
-    etiqueta_ola = "⚫ Fondo (Valle)"
     ajuste = -2.0
+    diagnostico = "⚫ En fondo de ciclo (baja inercia)"
   else:
     fase = "Subiendo"
-    etiqueta_ola = "🟢 Subiendo (Impulso)"
-    ajuste = +2.5
+    ajuste = +3.0
+    diagnostico = "🟢 Racha positiva sana / con margen para ganar"
 
   return {
       "nivel_ola": nivel_ola,
       "fase": fase,
-      "etiqueta_ola": etiqueta_ola,
       "ajuste": ajuste,
-      "pts_u5": pts_u5,
+      "diagnostico": diagnostico,
+      "muchos_ganados": muchos_ganados,
+      "seguir_perdiendo": seguir_perdiendo,
+      "quiebre_activo": quiebre_activo,
+      "tipo_racha": tipo_racha,
+      "rachas_seg": rachas_seg,
+      "victorias": victorias,
+      "derrotas": derrotas,
+      "empates": empates,
       "racha": racha_txt,
       "gf": gf,
       "gc": gc,
-      "corners": corners,
-      "tarjetas": tarjetas,
   }
 
 
-_datos_vivo = _dyn_extraer_datos_equipos()
-if _datos_vivo and len(_datos_vivo) >= 2:
-  _loc_vivo, _vis_vivo = _dyn_resolver_cruce_activo(_datos_vivo)
+_bf_datos = None
+for _sc in (globals(), locals()):
+  if (
+      "datos_equipos" in _sc
+      and isinstance(_sc["datos_equipos"], dict)
+      and _sc["datos_equipos"]
+  ):
+    _bf_datos = _sc["datos_equipos"]
+    break
 
-  # Clave dinámica que cambia cada vez que cambian los equipos o sus métricas
-  _m_loc_sig = tuple(sorted(_datos_vivo[_loc_vivo].items()))
-  _m_vis_sig = tuple(sorted(_datos_vivo[_vis_vivo].items()))
-  _firma_cruce = f"{_loc_vivo}_vs_{_vis_vivo}_{hash(_m_loc_sig)}_{hash(_m_vis_sig)}"
+if _bf_datos and len(_bf_datos) >= 2:
+  _bf_claves = list(_bf_datos.keys())
+  _bf_loc = None
+  _bf_vis = None
 
-  st.divider()
-  st.markdown(f"### 🔄 Lectura en Vivo del Cruce: **{_loc_vivo} vs. {_vis_vivo}**")
-  st.caption(f"Clave de actualización activa: `{_firma_cruce}`")
+  for _vl in ("eq_loc", "equipo_local", "local_sel", "sel_local"):
+    for _sc in (globals(), locals()):
+      if _vl in _sc and _sc[_vl] in _bf_datos:
+        _bf_loc = _sc[_vl]
+        break
+    if _bf_loc is not None:
+      break
 
-  _ol = _dyn_calcular_ola(_datos_vivo[_loc_vivo])
-  _ov = _dyn_calcular_ola(_datos_vivo[_vis_vivo])
+  for _vv in ("eq_vis", "equipo_visitante", "visita_sel", "sel_visita"):
+    for _sc in (globals(), locals()):
+      if _vv in _sc and _sc[_vv] in _bf_datos:
+        _bf_vis = _sc[_vv]
+        break
+    if _bf_vis is not None:
+      break
 
-  _ef_l = round(float(np.clip(_ol["nivel_ola"] * 1.07 + _ol["ajuste"], 10.0, 99.5)), 1)
-  _ef_v = round(float(np.clip(_ov["nivel_ola"] * 0.94 + _ov["ajuste"], 10.0, 97.0)), 1)
+  if _bf_loc is None:
+    _bf_loc = _bf_claves[0]
+  if _bf_vis is None or _bf_vis == _bf_loc:
+    _bf_vis = next((c for c in _bf_claves if c != _bf_loc), _bf_claves[0])
+
+  _liga_bf = None
+  for _sc in (globals(), locals()):
+    if "liga_sel" in _sc and _sc["liga_sel"]:
+      _liga_bf = str(_sc["liga_sel"])
+      break
+  if not _liga_bf:
+    _liga_bf = "Liga Activa"
+
+  _al = _bf_analizar_ciclo(_bf_datos[_bf_loc])
+  _av = _bf_analizar_ciclo(_bf_datos[_bf_vis])
+
+  _ef_l = round(
+      float(np.clip(_al["nivel_ola"] * 1.07 + _al["ajuste"], 10.0, 99.5)), 1
+  )
+  _ef_v = round(
+      float(np.clip(_av["nivel_ola"] * 0.94 + _av["ajuste"], 10.0, 97.0)), 1
+  )
   _dif_ef = round(_ef_l - _ef_v, 1)
 
-  _lam_l = max(0.2, ((_ol["gf"] + _ov["gc"]) / 2.0) * float(np.clip(1.0 + _dif_ef * 0.004, 0.72, 1.35)))
-  _lam_v = max(0.2, ((_ov["gf"] + _ol["gc"]) / 2.0) * float(np.clip(1.0 - _dif_ef * 0.004, 0.72, 1.35)))
+  _lam_l = max(
+      0.2,
+      ((_al["gf"] + _av["gc"]) / 2.0)
+      * float(np.clip(1.0 + _dif_ef * 0.004, 0.72, 1.35)),
+  )
+  _lam_v = max(
+      0.2,
+      ((_av["gf"] + _al["gc"]) / 2.0)
+      * float(np.clip(1.0 - _dif_ef * 0.004, 0.72, 1.35)),
+  )
 
   _gl = np.random.poisson(_lam_l, 10000)
   _gv = np.random.poisson(_lam_v, 10000)
@@ -1299,78 +1381,187 @@ if _datos_vivo and len(_datos_vivo) >= 2:
   _p_e = round(float(np.mean(_gl == _gv) * 100.0), 1)
   _p_v = round(float(np.mean(_gl < _gv) * 100.0), 1)
 
-  if abs(_dif_ef) < 6.5 and _p_e >= 26.0:
-    _res_txt = f"🤝 EMPATE PROYECTADO ({_p_e}%)"
-  elif _ol["fase"] == "Punta de Ola" and _dif_ef < 10.0:
-    _res_txt = f"🟡🌊 PUNTA DE OLA LOCAL -> Empate ({_p_e}%) o Gana {_vis_vivo} ({_p_v}%)"
-  elif _ov["fase"] == "Punta de Ola" and _dif_ef > -10.0:
-    _res_txt = f"🟡🌊 PUNTA DE OLA VISITA -> Gana {_loc_vivo} ({_p_l}%) o Empate ({_p_e}%)"
-  elif _ol["fase"] == "Quiebre" and _p_v >= _p_l:
-    _res_txt = f"🔴⚡ QUIEBRE DE {_loc_vivo.upper()} -> Gana {_vis_vivo} ({_p_v}%)"
-  elif _ov["fase"] == "Quiebre" and _p_l >= _p_v:
-    _res_txt = f"🔴⚡ QUIEBRE DE {_vis_vivo.upper()} -> Gana {_loc_vivo} ({_p_l}%)"
+  st.divider()
+  st.markdown(
+      f"### 🔁 Predicción Integral del Bucle: **{_bf_loc} vs. {_bf_vis}**"
+  )
+
+  if _al["muchos_ganados"] and (_p_v >= _p_l - 4.0 or _p_e >= 27.0):
+    if _p_v > _p_e:
+      _pron_fav = f"Gana {_bf_vis}"
+      _prob_fav = _p_v
+      _msg_tipo = "warn"
+      _pred_str = (
+          f"⚠️ **PRÓXIMO A PERDER POR RACHA LARGA:** {_bf_loc} lleva muchos"
+          f" ganados y el bucle apunta a que **pierda ante {_bf_vis}"
+          f" ({_p_v}%)**."
+      )
+    else:
+      _pron_fav = "Empate"
+      _prob_fav = _p_e
+      _msg_tipo = "warn"
+      _pred_str = (
+          f"⚠️ **FRENO / EMPATE TRAS RACHA LARGA:** {_bf_loc} acumula muchos"
+          f" ganados y apunta a **empatar ({_p_e}%)** o caer ante {_bf_vis}"
+          f" ({_p_v}%)."
+      )
+  elif _av["muchos_ganados"] and (_p_l >= _p_v - 4.0 or _p_e >= 27.0):
+    if _p_l > _p_e:
+      _pron_fav = f"Gana {_bf_loc}"
+      _prob_fav = _p_l
+      _msg_tipo = "warn"
+      _pred_str = (
+          f"⚠️ **PRÓXIMO A PERDER POR RACHA LARGA:** {_bf_vis} lleva muchos"
+          f" ganados y el bucle apunta a que **pierda ante {_bf_loc}"
+          f" ({_p_l}%)**."
+      )
+    else:
+      _pron_fav = "Empate"
+      _prob_fav = _p_e
+      _msg_tipo = "warn"
+      _pred_str = (
+          f"⚠️ **FRENO / EMPATE TRAS RACHA LARGA:** {_bf_vis} acumula muchos"
+          f" ganados y apunta a **empatar ({_p_e}%)** o caer ante {_bf_loc}"
+          f" ({_p_l}%)."
+      )
+  elif _al["seguir_perdiendo"] and _p_v >= _p_l:
+    _pron_fav = f"Gana {_bf_vis}"
+    _prob_fav = _p_v
+    _msg_tipo = "warn"
+    _pred_str = (
+        f"🔴 **SEGUIRÁ PERDIENDO:** {_bf_loc} arrastra racha negativa"
+        f" ({_al['racha']}) y el bucle proyecta **victoria de {_bf_vis}"
+        f" ({_p_v}%)**."
+    )
+  elif _av["seguir_perdiendo"] and _p_l >= _p_v:
+    _pron_fav = f"Gana {_bf_loc}"
+    _prob_fav = _p_l
+    _msg_tipo = "warn"
+    _pred_str = (
+        f"🔴 **SEGUIRÁ PERDIENDO:** {_bf_vis} arrastra racha negativa"
+        f" ({_av['racha']}) y el bucle proyecta **victoria de {_bf_loc}"
+        f" ({_p_l}%)**."
+    )
+  elif abs(_dif_ef) < 6.5 and _p_e >= 26.0:
+    _pron_fav = "Empate"
+    _prob_fav = _p_e
+    _msg_tipo = "info"
+    _pred_str = (
+        f"🤝 **EMPATARÁ:** el equilibrio de ciclo y goles proyecta **Empate"
+        f" ({_p_e}%)**."
+    )
   elif _p_l >= _p_v and _p_l >= _p_e:
-    _res_txt = f"🟢🏆 GANA {_loc_vivo.upper()} ({_p_l}%)"
+    _pron_fav = f"Gana {_bf_loc}"
+    _prob_fav = _p_l
+    _msg_tipo = "ok"
+    _pred_str = (
+        f"🟢 **GANARÁ {_bf_loc.upper()}:** racha y ciclo respaldan victoria"
+        f" local (**{_p_l}%**)."
+    )
   elif _p_v > _p_l and _p_v >= _p_e:
-    _res_txt = f"🟢🏆 GANA {_vis_vivo.upper()} ({_p_v}%)"
+    _pron_fav = f"Gana {_bf_vis}"
+    _prob_fav = _p_v
+    _msg_tipo = "ok"
+    _pred_str = (
+        f"🟢 **GANARÁ {_bf_vis.upper()}:** racha y ciclo respaldan victoria"
+        f" visitante (**{_p_v}%**)."
+    )
   else:
-    _res_txt = f"🤝 EMPATE ({_p_e}%)"
+    _pron_fav = "Empate"
+    _prob_fav = _p_e
+    _msg_tipo = "info"
+    _pred_str = (
+        f"🤝 **EMPATARÁ:** simulación favorable al **Empate ({_p_e}%)**."
+    )
 
-  st.info(f"**Resultado calculado para {_loc_vivo} vs. {_vis_vivo}:** {_res_txt}")
+  if _msg_tipo == "warn":
+    st.warning(_pred_str)
+  elif _msg_tipo == "ok":
+    st.success(_pred_str)
+  else:
+    st.info(_pred_str)
 
-  _c1, _c2, _c3 = st.columns(3)
-  _c1.metric(f"Gana {_loc_vivo}", f"{_p_l}%", _ol["etiqueta_ola"])
-  _c2.metric("Empate", f"{_p_e}%")
-  _c3.metric(f"Gana {_vis_vivo}", f"{_p_v}%", _ov["etiqueta_ola"])
+  # Guardado automático en historial_bucle_auto.json cuando cambia el cruce o pronóstico
+  _hist_bf = _bf_cargar_historial()
+  _partido_bf = f"{_bf_loc} vs. {_bf_vis}"
+  _firma_bf = (
+      f"{_liga_bf}|{_partido_bf}|{_pron_fav}|"
+      f"{_al['nivel_ola']}|{_av['nivel_ola']}|{_al['racha']}|{_av['racha']}"
+  )
+  if st.session_state.get("bf_ultima_firma") != _firma_bf:
+    _ya_esta_pendiente = any(
+        item.get("Liga") == _liga_bf
+        and item.get("Partido") == _partido_bf
+        and item.get("Pronóstico Más Favorable") == _pron_fav
+        and item.get("Estado Control") == "Pendiente"
+        for item in _hist_bf
+    )
+    if not _ya_esta_pendiente:
+      _hist_bf.append({
+          "Liga": _liga_bf,
+          "Partido": _partido_bf,
+          "Pronóstico Más Favorable": _pron_fav,
+          "Prob. Est. (%)": _prob_fav,
+          "Ola Loc / Vis": f"{_al['nivel_ola']} / {_av['nivel_ola']}",
+          "Racha Loc / Vis": f"{_al['racha']} | {_av['racha']}",
+          "Estado Control": "Pendiente",
+      })
+      _bf_guardar_historial(_hist_bf)
+    st.session_state.bf_ultima_firma = _firma_bf
 
-  # Tabla inferior dinámica enfocada en el cruce activo y equipos con métricas vivas
-  _filas_dinamicas = []
-  for eq_n, m_eq in _datos_vivo.items():
-    o_eq = _dyn_calcular_ola(m_eq)
-    if eq_n == _loc_vivo:
-      f_p = o_eq["nivel_ola"] + o_eq["ajuste"] + 4.0
-      f_r = _ov["nivel_ola"] + _ov["ajuste"] - 3.0
-      rival_ref = _vis_vivo
-    elif eq_n == _vis_vivo:
-      f_p = o_eq["nivel_ola"] + o_eq["ajuste"] - 3.0
-      f_r = _ol["nivel_ola"] + _ol["ajuste"] + 4.0
-      rival_ref = _loc_vivo
+  _m1, _m2, _m3 = st.columns(3)
+  _m1.metric(f"Gana {_bf_loc}", f"{_p_l}%", _al["diagnostico"])
+  _m2.metric("Empate", f"{_p_e}%")
+  _m3.metric(f"Gana {_bf_vis}", f"{_p_v}%", _av["diagnostico"])
+
+  _filas_bf = []
+  for _eq_n, _m_n in _bf_datos.items():
+    _an = _bf_analizar_ciclo(_m_n)
+    if _eq_n == _bf_loc:
+      _fp = _an["nivel_ola"] + _an["ajuste"] + 4.0
+      _fr = _av["nivel_ola"] + _av["ajuste"] - 3.0
+      _riv = _bf_vis
+    elif _eq_n == _bf_vis:
+      _fp = _an["nivel_ola"] + _an["ajuste"] - 3.0
+      _fr = _al["nivel_ola"] + _al["ajuste"] + 4.0
+      _riv = _bf_loc
     else:
-      f_p = o_eq["nivel_ola"] + o_eq["ajuste"]
-      f_r = _ol["nivel_ola"] + _ol["ajuste"]
-      rival_ref = _loc_vivo
+      _fp = _an["nivel_ola"] + _an["ajuste"]
+      _fr = _al["nivel_ola"] + _al["ajuste"]
+      _riv = _bf_loc
 
-    _d_p = f_p - f_r
-    if _d_p >= 8.0:
-      _prox = "Ganará"
-    elif _d_p <= -8.0:
-      _prox = "Perderá"
+    _dif_n = _fp - _fr
+    if _an["muchos_ganados"] and _dif_n < 10.0:
+      _pred_n = "Próximo a perder / empatar (racha larga)"
+    elif _an["seguir_perdiendo"] and _dif_n <= 4.0:
+      _pred_n = "Seguirá perdiendo"
+    elif _dif_n >= 8.0:
+      _pred_n = "Ganará"
+    elif _dif_n <= -8.0:
+      _pred_n = "Perderá"
     else:
-      _prox = "Empate / Parejo"
+      _pred_n = "Empate"
 
-    _filas_dinamicas.append({
-        "Equipo": eq_n,
-        "Rival Ref.": rival_ref,
-        "Ola": o_eq["nivel_ola"],
-        "Estado Ola": o_eq["etiqueta_ola"],
-        "Fase": o_eq["fase"],
-        "Racha U5": o_eq["racha"],
-        "GF / GC": f"{o_eq['gf']} / {o_eq['gc']}",
-        "Próximo Partido": _prox,
+    _filas_bf.append({
+        "Equipo": _eq_n,
+        "Rival Ref.": _riv,
+        "Ola": _an["nivel_ola"],
+        "Fase": _an["fase"],
+        "Racha U5": _an["racha"],
+        "Predicción Bucle": _pred_n,
+        "Diagnóstico": _an["diagnostico"],
     })
 
-  _df_din = pd.DataFrame(_filas_dinamicas)
-
-  # Priorizar arriba en la tabla inferior los dos equipos del partido seleccionado
-  _df_din["_prioridad"] = _df_din["Equipo"].apply(
-      lambda x: 0 if x == _loc_vivo else (1 if x == _vis_vivo else 2)
+  _df_bf = pd.DataFrame(_filas_bf)
+  _df_bf["_ord"] = _df_bf["Equipo"].apply(
+      lambda x: 0 if x == _bf_loc else (1 if x == _bf_vis else 2)
   )
-  _df_din = _df_din.sort_values(
-      by=["_prioridad", "Ola"], ascending=[True, False]
-  ).drop(columns=["_prioridad"])
+  _df_bf = _df_bf.sort_values(
+      by=["_ord", "Ola"], ascending=[True, False]
+  ).drop(columns=["_ord"])
 
-  _chart_din = (
-      alt.Chart(_df_din)
+  _graf_bf = (
+      alt.Chart(_df_bf)
       .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6)
       .encode(
           x=alt.X("Equipo:N", sort=None, title="Equipo"),
@@ -1381,7 +1572,7 @@ if _datos_vivo and len(_datos_vivo) >= 2:
           ),
           color=alt.Color(
               "Fase:N",
-              title="Fase de la Ola",
+              title="Fase del Bucle",
               scale=alt.Scale(
                   domain=["Subiendo", "Punta de Ola", "Quiebre", "Fondo"],
                   range=["#22c55e", "#f59e0b", "#ef4444", "#64748b"],
@@ -1391,15 +1582,79 @@ if _datos_vivo and len(_datos_vivo) >= 2:
               "Equipo",
               "Rival Ref.",
               "Ola",
-              "Estado Ola",
               "Racha U5",
-              "Próximo Partido",
+              "Predicción Bucle",
+              "Diagnóstico",
           ],
       )
       .properties(height=300)
   )
-  st.altair_chart(_chart_din, use_container_width=True)
-  st.dataframe(_df_din, use_container_width=True, hide_index=True)
+  st.altair_chart(_graf_bf, use_container_width=True)
+  st.dataframe(_df_bf, use_container_width=True, hide_index=True)
 
+  # Dashboard de control de aciertos
+  st.markdown("### 📊 Dashboard de Control de Aciertos (`historial_bucle_auto.json`)")
+  _dc1, _dc2 = st.columns([3, 1])
+  with _dc2:
+    if st.button(
+        "🗑️ Limpiar Historial", key="bf_limpiar_hist", use_container_width=True
+    ):
+      _bf_guardar_historial([])
+      st.session_state.bf_ultima_firma = None
+      st.rerun()
 
-      
+  if _hist_bf:
+    _df_h = pd.DataFrame(_hist_bf)
+    _tot_h = len(_df_h)
+    _ok_h = int((_df_h["Estado Control"] == "Acierto").sum())
+    _ko_h = int((_df_h["Estado Control"] == "Fallo").sum())
+    _cerr_h = _ok_h + _ko_h
+    _efec_h = round((_ok_h / _cerr_h) * 100.0, 1) if _cerr_h > 0 else 0.0
+
+    _hm1, _hm2, _hm3, _hm4 = st.columns(4)
+    _hm1.metric("Partidos Medidos", _tot_h)
+    _hm2.metric("Aciertos", _ok_h)
+    _hm3.metric("Fallos", _ko_h)
+    _hm4.metric("Efectividad", f"{_efec_h}%" if _cerr_h > 0 else "Pendiente")
+
+    _hg1, _hg2 = st.columns(2)
+    with _hg1:
+      st.bar_chart(
+          _df_h["Pronóstico Más Favorable"].value_counts(),
+          use_container_width=True,
+      )
+    with _hg2:
+      st.bar_chart(
+          _df_h["Estado Control"].value_counts(), use_container_width=True
+      )
+
+    st.dataframe(_df_h, use_container_width=True, hide_index=True)
+
+    for _idx_h in range(len(_hist_bf) - 1, -1, -1):
+      _item_h = _hist_bf[_idx_h]
+      _hr1, _hr2, _hr3 = st.columns([4, 1, 1])
+      with _hr1:
+        st.write(
+            f"**{_item_h['Partido']}** ({_item_h['Liga']}) ->"
+            f" **{_item_h['Pronóstico Más Favorable']}**"
+            f" ({_item_h['Prob. Est. (%)']}%) | {_item_h['Estado Control']}"
+        )
+      with _hr2:
+        if st.button(
+            "Acierto ✅", key=f"bf_ok_{_idx_h}", use_container_width=True
+        ):
+          _hist_bf[_idx_h]["Estado Control"] = "Acierto"
+          _bf_guardar_historial(_hist_bf)
+          st.rerun()
+      with _hr3:
+        if st.button(
+            "Fallo ❌", key=f"bf_ko_{_idx_h}", use_container_width=True
+        ):
+          _hist_bf[_idx_h]["Estado Control"] = "Fallo"
+          _bf_guardar_historial(_hist_bf)
+          st.rerun()
+  else:
+    st.info(
+        "Aún no hay registros guardados. Cambia de partido o actualiza datos"
+        " para registrar automáticamente el pronóstico más favorable."
+    )
